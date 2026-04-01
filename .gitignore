@@ -1,0 +1,33 @@
+# 🔐 Environment variables
+.env
+
+# 🐍 Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 🧪 Virtual environments
+venv/
+.venv/
+
+# 🧠 Model files
+*.keras
+*.h5
+*.pkl
+*.task
+
+# 📦 Dataset folders
+esp_dataset/
+audio_cache/
+isl_20signs_final_keras/
+
+# 🛠 IDE settings
+.vscode/
+
+# 📊 Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
