@@ -17,9 +17,23 @@ import model_utils   # so we can read last_landmarks live
  
 app = Flask(__name__)
  
+# ---- Predefined Sentences (must match ESP32 firmware SENTENCES[]) ----
+PREDEFINED_SENTENCES = [
+    "I need water",
+    "I am hungry",
+    "I am sick",
+    "Please help me",
+    "Thank you",
+    "Hello",
+    "Goodbye",
+    "Please wait",
+    "I want to go",
+    "I need food and water",
+]
+
 # Pre-warm audio cache in background so it doesn't block the server at startup
 threading.Thread(
-    target=lambda: prewarm_cache(list(TEMPLATES.values())),
+    target=lambda: prewarm_cache(list(TEMPLATES.values()) + PREDEFINED_SENTENCES),
     daemon=True
 ).start()
  
@@ -310,6 +324,24 @@ def clear():
         pending_word["word"] = ""
         pending_word["conf"] = 0.0
     return jsonify({"status": "cleared"})
+
+
+@app.route('/play_predefined', methods=['GET'])
+def play_predefined():
+    """ESP32 Button 4: Play a predefined sentence by index."""
+    idx = request.args.get('id', 0, type=int)
+    if idx < 0 or idx >= len(PREDEFINED_SENTENCES):
+        return jsonify({"error": f"invalid id {idx}"}), 400
+    sentence = PREDEFINED_SENTENCES[idx]
+    print(f"[Predefined] Playing #{idx}: '{sentence}'")
+    last_sentence[0] = sentence
+    wav = text_to_wav_bytes(sentence)
+    return Response(
+        wav,
+        status=200,
+        mimetype='audio/wav',
+        headers={'Content-Length': str(len(wav))}
+    )
  
  
 @app.route('/status', methods=['GET'])
@@ -332,107 +364,121 @@ def test_sentence():
  
 @app.route('/preview')
 def preview():
+    """
+    Stream-only live preview for laptop monitor.
+    No words, no predictions — just the raw camera feed.
+    """
     html = '''<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <title>ISL Translator</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ASL Translator — Camera Feed</title>
   <style>
-    * { margin:0; padding:0; box-sizing:border-box; }
-    body { background:#111; color:#fff; font-family:Arial,sans-serif; }
-    #feed { width:100%; max-width:700px; display:block; margin:0 auto; border-radius:6px; }
-    #controls {
-      max-width:700px; margin:12px auto;
-      display:flex; gap:10px; justify-content:center; flex-wrap:wrap;
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0a0a0a;
+      color: #fff;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
-    button {
-      padding:14px 32px; font-size:20px; font-weight:bold;
-      border:none; border-radius:8px; cursor:pointer;
+
+    header {
+      width: 100%;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid #1e1e1e;
     }
-    #btn-y  { background:#00cc44; color:#fff; }
-    #btn-n  { background:#cc2200; color:#fff; }
-    #btn-c  { background:#555;    color:#fff; font-size:15px; padding:14px 20px; }
-    #btn-y:active { background:#009933; }
-    #btn-n:active { background:#991a00; }
-    #info {
-      max-width:700px; margin:10px auto;
-      background:#1a1a1a; border-radius:8px; padding:12px 16px;
-      font-size:15px; line-height:1.8;
+
+    .dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: #22c55e;
+      animation: pulse 1.5s ease-in-out infinite;
     }
-    .label { color:#888; font-size:12px; }
-    #pending-word { color:#ffff00; font-size:22px; font-weight:bold; }
-    #sentence     { color:#00ff99; font-size:18px; }
-    #words        { color:#ffcc00; }
-    #msg          { color:#aaa; font-size:13px; min-height:18px; }
-    #stream-status { font-size:11px; color:#555; text-align:center; margin-top:4px; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%       { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    header span {
+      font-size: 13px;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #555;
+    }
+
+    #stream-wrap {
+      flex: 1;
+      width: 100%;
+      max-width: 760px;
+      padding: 20px 16px 8px;
+    }
+
+    #feed {
+      width: 100%;
+      border-radius: 10px;
+      border: 2px solid #1e1e1e;
+      display: block;
+      background: #111;
+    }
+
+    #stream-status {
+      text-align: center;
+      font-size: 12px;
+      color: #ef4444;
+      margin-top: 6px;
+      min-height: 18px;
+    }
+
+    footer {
+      font-size: 11px;
+      color: #2e2e2e;
+      padding: 12px;
+      letter-spacing: 1px;
+    }
   </style>
 </head>
 <body>
- 
-  <img id="feed" src="/stream" onerror="onStreamError()" onload="onStreamOk()">
-  <div id="stream-status">connecting to stream...</div>
- 
-  <div id="controls">
-    <button id="btn-y" onclick="doConfirm()">&#x2705; Y &mdash; Add Word</button>
-    <button id="btn-n" onclick="doSkip()">&#x274C; N &mdash; Skip</button>
-    <button id="btn-c" onclick="doClear()">&#x1F5D1; Clear</button>
+  <header>
+    <div class="dot" id="live-dot"></div>
+    <span>ASL Translator &mdash; Live Camera Feed</span>
+  </header>
+
+  <div id="stream-wrap">
+    <img id="feed" src="/stream" onerror="onStreamError()" onload="onStreamOk()">
+    <div id="stream-status"></div>
   </div>
-  <div id="info">
-    <div class="label">PENDING WORD</div>
-    <div id="pending-word">&mdash;</div>
-    <div class="label" style="margin-top:8px">WORDS SO FAR</div>
-    <div id="words">&mdash;</div>
-    <div class="label" style="margin-top:8px">LAST SENTENCE</div>
-    <div id="sentence">&mdash;</div>
-    <div id="msg"></div>
-  </div>
- 
+
+  <footer>stream-only monitor &bull; no predictions shown &bull; use device buttons</footer>
+
 <script>
-  function onStreamOk()    { document.getElementById('stream-status').textContent = ''; }
+  const dot    = document.getElementById("live-dot");
+  const status = document.getElementById("stream-status");
+  const feed   = document.getElementById("feed");
+
+  function onStreamOk() {
+    status.textContent = "";
+    dot.style.background = "#22c55e";
+  }
+
   function onStreamError() {
-    document.getElementById('stream-status').textContent = 'stream lost — retrying...';
+    status.textContent = "Stream lost — reconnecting in 5s...";
+    dot.style.background = "#ef4444";
     setTimeout(() => {
-      const img = document.getElementById('feed');
-      img.src = '/stream?' + Date.now();
+      feed.src = "/stream?" + Date.now();
     }, 5000);
   }
- 
-  setInterval(() => {
-    fetch('/status').then(r=>r.json()).then(d => {
-      document.getElementById('pending-word').textContent =
-        d.pending_word ? d.pending_word.toUpperCase() + ' (confirm?)' : '\u2014';
-      document.getElementById('words').textContent =
-        d.word_buffer.length ? d.word_buffer.join(' + ') : '\u2014';
-      document.getElementById('sentence').textContent =
-        d.last_sentence || '\u2014';
-    }).catch(()=>{});
-  }, 300);
- 
-  function doConfirm() {
-    fetch('/confirm', {method:'POST'}).then(r=>r.json()).then(d => {
-      document.getElementById('msg').textContent =
-        d.sentence ? '[Audio] Speaking: ' + d.sentence : '\u2705 Word added';
-    });
-  }
-  function doSkip() {
-    fetch('/skip', {method:'POST'}).then(()=>{
-      document.getElementById('msg').textContent = '\u274C Skipped';
-    });
-  }
-  function doClear() {
-    fetch('/clear', {method:'POST'}).then(()=>{
-      document.getElementById('msg').textContent = 'Cleared';
-    });
-  }
- 
-  document.addEventListener('keydown', e => {
-    if (e.key === 'y' || e.key === 'Y') doConfirm();
-    if (e.key === 'n' || e.key === 'N') doSkip();
-    if (e.key === 'c' || e.key === 'C') doClear();
-  });
 </script>
 </body>
-</html>
-'''
+</html>'''
     return Response(html.encode('utf-8', errors='xmlcharrefreplace'), mimetype='text/html; charset=utf-8')
  
  
